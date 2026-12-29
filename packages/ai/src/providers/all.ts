@@ -1,5 +1,12 @@
 import { CLASSIFIER_MODELS, IMAGE_MODELS, MODELS } from "../models.generated.ts";
-import { type CreateModelsOptions, createModels, type MutableModels, type Provider } from "../models.ts";
+import {
+	type CreateModelsOptions,
+	createModels,
+	getModelType,
+	isModelType,
+	type MutableModels,
+	type Provider,
+} from "../models.ts";
 import type { AnyModel, Api, ClassifierApi, ClassifierModel, ImageApi, ImageModel, Model } from "../types.ts";
 import { amazonBedrockProvider } from "./amazon-bedrock.ts";
 import { antLingProvider } from "./ant-ling.ts";
@@ -22,6 +29,7 @@ import { metaProvider } from "./meta.ts";
 import { minimaxProvider } from "./minimax.ts";
 import { minimaxCnProvider } from "./minimax-cn.ts";
 import { mistralProvider } from "./mistral.ts";
+import modelSnapshot from "./model-snapshot.json" with { type: "json" };
 import { moonshotaiProvider } from "./moonshotai.ts";
 import { moonshotaiCnProvider } from "./moonshotai-cn.ts";
 import { nvidiaProvider } from "./nvidia.ts";
@@ -177,7 +185,34 @@ export function builtinProviders(): Provider[] {
 		xiaomiTokenPlanSgpProvider(),
 		zaiProvider(),
 		zaiCodingCnProvider(),
-	];
+	].map((provider): Provider => {
+		// Radius owns its account-specific dynamic catalog.
+		if (provider.id === "radius") return provider;
+
+		const snapshot = modelSnapshot as unknown as Record<string, readonly AnyModel[]>;
+		const snapshotId = provider.id === "azure-openai-responses" ? "azure" : provider.id;
+		const entries = snapshot[snapshotId];
+		if (!entries) return provider;
+
+		const merged = new Map<string, AnyModel>();
+		for (const model of provider.getAllModels?.() ?? provider.getModels()) {
+			merged.set(`${getModelType(model)}:${model.id}`, model);
+		}
+		for (const model of entries) {
+			merged.set(`${getModelType(model)}:${model.id}`, {
+				...model,
+				provider: provider.id,
+			});
+		}
+
+		const allModels = [...merged.values()];
+		const chatModels = allModels.filter((model): model is Model<Api> => isModelType(model, "chat"));
+		return {
+			...provider,
+			getModels: () => chatModels,
+			getAllModels: () => allModels,
+		};
+	});
 }
 
 /** A `Models` collection with every built-in provider registered. */
